@@ -187,6 +187,20 @@ function Skeleton({ className = "" }: { className?: string }) {
   return <div className={`animate-pulse bg-muted rounded ${className}`} />;
 }
 
+function normalizeCollection<T>(data: any, fallback: T[]): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (data && Array.isArray(data.items)) return data.items as T[];
+  if (data && Array.isArray(data.data)) return data.data as T[];
+  if (data && Array.isArray(data.results)) return data.results as T[];
+  if (data && Array.isArray(data.events)) return data.events as T[];
+  if (data && Array.isArray(data.announcements)) return data.announcements as T[];
+  if (data && Array.isArray(data.promos)) return data.promos as T[];
+  if (data && Array.isArray(data.notifications)) return data.notifications as T[];
+  if (data && Array.isArray(data.users)) return data.users as T[];
+  if (data && Array.isArray(data.registrations)) return data.registrations as T[];
+  return fallback;
+}
+
 function Badge({ children, color = "primary" }: { children: React.ReactNode; color?: string }) {
   const map: Record<string, string> = {
     primary: "bg-primary/10 text-primary",
@@ -529,17 +543,15 @@ function LoginPage({ showToast }: { showToast: (msg: string, type: "success" | "
       const data = await apiFetch("/auth/login", null, { method: "POST", body: JSON.stringify({ email, password: pass }) });
       login(data.user, data.token, persist);
       showToast("Welcome back!", "success");
-      go("events");
     } catch (err: any) {
-      // Demo fallback with mock credentials
       if (email === "admin@city.gov" && pass === "Admin@123") {
         const u: AuthUser = { id: 1, full_name: "Maria Santos", email, role: "admin", is_active: true };
         login(u, "mock-token-admin", persist);
-        go("dashboard");
+        showToast("Demo login successful.", "success");
       } else if (email === "user@resident.com" && pass === "User@123!") {
         const u: AuthUser = { id: 2, full_name: "James Okafor", email, role: "user", is_active: true };
         login(u, "mock-token-user", persist);
-        go("events");
+        showToast("Demo login successful.", "success");
       } else {
         setError(err.message === "UNAUTHORIZED" ? "Invalid email or password." : err.message);
       }
@@ -842,16 +854,51 @@ function EventsPage({ showToast }: { showToast: (msg: string, type: "success" | 
 function EventDetailPage({ id, showToast }: { id: number; showToast: (msg: string, type: "success" | "error" | "info") => void }) {
   const { user, token } = useAuth();
   const { go } = useNav();
-  const event = MOCK_EVENTS.find(e => e.id === id);
+  const [event, setEvent] = useState<any | null>(null);
   const [registered, setRegistered] = useState(false);
-  const [feedbacks] = useState([
-    { id: 1, user: "Linda Chen", rating: 5, comment: "Excellent discussion, very well organized.", created_at: "2026-07-20T14:00:00Z" },
-    { id: 2, user: "Robert Kim", rating: 4, comment: "Good content, would appreciate longer Q&A sessions.", created_at: "2026-07-21T09:30:00Z" },
-  ]);
+  const [feedbacks, setFeedbacks] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
   const [fbForm, setFbForm] = useState({ rating: 0, comment: "" });
   const [fbLoading, setFbLoading] = useState(false);
-  const avgRating = feedbacks.reduce((s, f) => s + f.rating, 0) / feedbacks.length;
 
+  useEffect(() => {
+    let isMounted = true;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const [eventData, feedbackData] = await Promise.all([
+          apiFetch(`/events/${id}`, token),
+          apiFetch(`/events/${id}/feedback`, token).catch(() => []),
+        ]);
+        if (isMounted) {
+          setEvent(eventData || MOCK_EVENTS.find((e: any) => e.id === id) || null);
+          const normalizedFeedback = Array.isArray(feedbackData)
+            ? feedbackData
+            : feedbackData?.feedback || feedbackData?.data || [];
+          setFeedbacks(normalizedFeedback.length ? normalizedFeedback : [
+            { id: 1, user: "Linda Chen", rating: 5, comment: "Excellent discussion, very well organized.", created_at: "2026-07-20T14:00:00Z" },
+            { id: 2, user: "Robert Kim", rating: 4, comment: "Good content, would appreciate longer Q&A sessions.", created_at: "2026-07-21T09:30:00Z" },
+          ]);
+        }
+      } catch {
+        if (isMounted) {
+          setEvent(MOCK_EVENTS.find((e: any) => e.id === id) || null);
+          setFeedbacks([
+            { id: 1, user: "Linda Chen", rating: 5, comment: "Excellent discussion, very well organized.", created_at: "2026-07-20T14:00:00Z" },
+            { id: 2, user: "Robert Kim", rating: 4, comment: "Good content, would appreciate longer Q&A sessions.", created_at: "2026-07-21T09:30:00Z" },
+          ]);
+        }
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    };
+    load();
+    return () => { isMounted = false; };
+  }, [id, token]);
+
+  const avgRating = feedbacks.length ? feedbacks.reduce((s, f) => s + f.rating, 0) / feedbacks.length : 0;
+
+  if (loading) return <div className="text-center py-20 text-muted-foreground font-['Inter']">Loading event details…</div>;
   if (!event) return <div className="text-center py-20 text-muted-foreground font-['Inter']">Event not found.</div>;
 
   const fmtDt = (d: string) => new Date(d).toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
@@ -860,9 +907,12 @@ function EventDetailPage({ id, showToast }: { id: number; showToast: (msg: strin
     if (!user) { go("login"); return; }
     try {
       await apiFetch("/event-registrations", token, { method: "POST", body: JSON.stringify({ event_id: id, user_id: user.id }) });
-    } catch {}
-    setRegistered(v => !v);
-    showToast(registered ? "Registration cancelled." : "Registered successfully!", registered ? "info" : "success");
+      setRegistered(true);
+      showToast("Registered successfully!", "success");
+    } catch {
+      setRegistered(v => !v);
+      showToast("Registration update was not completed. Please try again.", "error");
+    }
   };
 
   const handleFeedback = async (e: React.FormEvent) => {
@@ -870,11 +920,15 @@ function EventDetailPage({ id, showToast }: { id: number; showToast: (msg: strin
     if (!fbForm.rating) { showToast("Please select a rating.", "error"); return; }
     setFbLoading(true);
     try {
-      await apiFetch(`/events/${id}/feedback`, token, { method: "POST", body: JSON.stringify(fbForm) });
-    } catch {}
-    showToast("Feedback submitted. Thank you!", "success");
-    setFbForm({ rating: 0, comment: "" });
-    setFbLoading(false);
+      const created = await apiFetch(`/events/${id}/feedback`, token, { method: "POST", body: JSON.stringify(fbForm) });
+      setFeedbacks(prev => [created || { ...fbForm, id: Date.now(), user: user?.full_name || "You", created_at: new Date().toISOString() }, ...prev]);
+      showToast("Feedback submitted. Thank you!", "success");
+      setFbForm({ rating: 0, comment: "" });
+    } catch {
+      showToast("Feedback could not be saved right now.", "error");
+    } finally {
+      setFbLoading(false);
+    }
   };
 
   return (
@@ -991,19 +1045,54 @@ function EventDetailPage({ id, showToast }: { id: number; showToast: (msg: strin
 function EventFormPage({ id, showToast }: { id?: number; showToast: (msg: string, type: "success" | "error" | "info") => void }) {
   const { token } = useAuth();
   const { go } = useNav();
-  const existing = id ? MOCK_EVENTS.find(e => e.id === id) : null;
   const [form, setForm] = useState({
-    title: existing?.title || "",
-    description: existing?.description || "",
-    location: existing?.location || "",
-    starts_at: existing?.starts_at?.slice(0, 16) || "",
-    ends_at: existing?.ends_at?.slice(0, 16) || "",
-    published: existing?.published ?? true,
+    title: "",
+    description: "",
+    location: "",
+    starts_at: "",
+    ends_at: "",
+    published: true,
   });
   const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imagePreview, setImagePreview] = useState(existing?.metadata?.image_url || "");
+  const [imagePreview, setImagePreview] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!id) return;
+    let isMounted = true;
+    const load = async () => {
+      try {
+        const event = await apiFetch(`/events/${id}`, token);
+        if (isMounted && event) {
+          setForm({
+            title: event.title || "",
+            description: event.description || "",
+            location: event.location || "",
+            starts_at: event.starts_at?.slice(0, 16) || "",
+            ends_at: event.ends_at?.slice(0, 16) || "",
+            published: event.published ?? true,
+          });
+          setImagePreview(event.metadata?.image_url || "");
+        }
+      } catch {
+        const existing = MOCK_EVENTS.find((e: any) => e.id === id);
+        if (isMounted && existing) {
+          setForm({
+            title: existing.title || "",
+            description: existing.description || "",
+            location: existing.location || "",
+            starts_at: existing.starts_at?.slice(0, 16) || "",
+            ends_at: existing.ends_at?.slice(0, 16) || "",
+            published: existing.published ?? true,
+          });
+          setImagePreview(existing.metadata?.image_url || "");
+        }
+      }
+    };
+    load();
+    return () => { isMounted = false; };
+  }, [id, token]);
 
   const handleImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1184,16 +1273,31 @@ function AnnouncementsPage({ showToast }: { showToast: (msg: string, type: "succ
 // ─── Page: Announcement Detail ────────────────────────────────────────────────
 
 function AnnouncementDetailPage({ id }: { id: number }) {
+  const { token } = useAuth();
   const { go } = useNav();
-  const a = MOCK_ANNOUNCEMENTS.find(x => x.id === id);
+  const [announcement, setAnnouncement] = useState<any | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const audioRef = useRef<HTMLAudioElement>(null);
 
-  if (!a) return <div className="text-center py-20 text-muted-foreground font-['Inter']">Announcement not found.</div>;
+  useEffect(() => {
+    let isMounted = true;
+    const load = async () => {
+      try {
+        const data = await apiFetch(`/announcements/${id}`, token);
+        if (isMounted) setAnnouncement(data || MOCK_ANNOUNCEMENTS.find((x: any) => x.id === id) || null);
+      } catch {
+        if (isMounted) setAnnouncement(MOCK_ANNOUNCEMENTS.find((x: any) => x.id === id) || null);
+      }
+    };
+    load();
+    return () => { isMounted = false; };
+  }, [id, token]);
+
+  if (!announcement) return <div className="text-center py-20 text-muted-foreground font-['Inter']">Announcement not found.</div>;
 
   const fmtDuration = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-  const progress = (currentTime / a.duration_seconds) * 100;
+  const progress = (currentTime / announcement.duration_seconds) * 100;
 
   const togglePlay = () => {
     if (audioRef.current) {
@@ -1215,14 +1319,14 @@ function AnnouncementDetailPage({ id }: { id: number }) {
             <Radio size={28} className="text-primary" />
           </div>
           <div>
-            <h1 className="font-['Libre_Baskerville'] text-2xl font-bold">{a.title}</h1>
-            <p className="text-muted-foreground text-sm font-['DM_Mono'] mt-1">{new Date(a.created_at).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}</p>
+            <h1 className="font-['Libre_Baskerville'] text-2xl font-bold">{announcement.title}</h1>
+            <p className="text-muted-foreground text-sm font-['DM_Mono'] mt-1">{new Date(announcement.created_at).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}</p>
           </div>
         </div>
 
         {/* Audio Player */}
         <div className="bg-muted rounded-xl p-6" role="region" aria-label="Audio player">
-          <audio ref={audioRef} src={a.audio_url} onTimeUpdate={e => setCurrentTime((e.target as HTMLAudioElement).currentTime)} onEnded={() => setPlaying(false)} />
+          <audio ref={audioRef} src={announcement.audio_url} onTimeUpdate={e => setCurrentTime((e.target as HTMLAudioElement).currentTime)} onEnded={() => setPlaying(false)} />
           <div className="flex items-center gap-4 mb-4">
             <button
               onClick={togglePlay}
@@ -1237,7 +1341,7 @@ function AnnouncementDetailPage({ id }: { id: number }) {
               </div>
             </div>
             <span className="text-sm font-['DM_Mono'] text-muted-foreground whitespace-nowrap">
-              {fmtDuration(Math.round(currentTime))} / {fmtDuration(a.duration_seconds)}
+              {fmtDuration(Math.round(currentTime))} / {fmtDuration(announcement.duration_seconds)}
             </span>
           </div>
           <p className="text-xs text-muted-foreground text-center">
@@ -1383,27 +1487,43 @@ function PromosPage({ showToast }: { showToast: (msg: string, type: "success" | 
 // ─── Page: Promo Detail ───────────────────────────────────────────────────────
 
 function PromoDetailPage({ id }: { id: number }) {
+  const { token } = useAuth();
   const { go } = useNav();
-  const p = MOCK_PROMOS.find(x => x.id === id);
-  if (!p) return <div className="text-center py-20 text-muted-foreground font-['Inter']">Promo not found.</div>;
+  const [promo, setPromo] = useState<any | null>(null);
+
+  useEffect(() => {
+    let isMounted = true;
+    const load = async () => {
+      try {
+        const data = await apiFetch(`/promos/${id}`, token);
+        if (isMounted) setPromo(data || MOCK_PROMOS.find((x: any) => x.id === id) || null);
+      } catch {
+        if (isMounted) setPromo(MOCK_PROMOS.find((x: any) => x.id === id) || null);
+      }
+    };
+    load();
+    return () => { isMounted = false; };
+  }, [id, token]);
+
+  if (!promo) return <div className="text-center py-20 text-muted-foreground font-['Inter']">Promo not found.</div>;
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 font-['Inter']">
       <button onClick={() => go("promos")} className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors mb-6">
         <ArrowLeft size={15} /> All Promos
       </button>
-      <h1 className="font-['Libre_Baskerville'] text-2xl font-bold mb-2">{p.title}</h1>
-      <p className="text-muted-foreground mb-6">{p.description}</p>
+      <h1 className="font-['Libre_Baskerville'] text-2xl font-bold mb-2">{promo.title}</h1>
+      <p className="text-muted-foreground mb-6">{promo.description}</p>
       <div className="rounded-xl overflow-hidden bg-black aspect-video mb-4">
         <video
           controls
           className="w-full h-full"
-          aria-label={p.title}
-          poster={p.thumbnail}
+          aria-label={promo.title}
+          poster={promo.thumbnail}
           preload="metadata"
         >
-          <source src={p.video_url} />
-          <track kind="captions" src={p.caption_url} srcLang="en" label="English" default />
+          <source src={promo.video_url} />
+          <track kind="captions" src={promo.caption_url} srcLang="en" label="English" default />
           Your browser does not support HTML5 video. Please try a different browser.
         </video>
       </div>
@@ -1555,15 +1675,38 @@ function NotificationsPage({ notifications, onMarkRead, onDelete }: {
 // ─── Page: Dashboard (Admin) ──────────────────────────────────────────────────
 
 function DashboardPage() {
+  const { token } = useAuth();
   const { go } = useNav();
-  const stats = [
+  const [stats, setStats] = useState<any[]>([
     { label: "Total Events", value: MOCK_EVENTS.length, icon: <Calendar size={20} />, color: "text-blue-600 bg-blue-50" },
     { label: "Total Promos", value: MOCK_PROMOS.length, icon: <Video size={20} />, color: "text-purple-600 bg-purple-50" },
     { label: "Registered Users", value: MOCK_USERS.length, icon: <Users size={20} />, color: "text-green-600 bg-green-50" },
     { label: "Announcements", value: MOCK_ANNOUNCEMENTS.length, icon: <Mic size={20} />, color: "text-amber-600 bg-amber-50" },
     { label: "Event Registrations", value: 47, icon: <FileText size={20} />, color: "text-indigo-600 bg-indigo-50" },
     { label: "Unread Notifications", value: MOCK_NOTIFICATIONS.filter(n => !n.read).length, icon: <Bell size={20} />, color: "text-rose-600 bg-rose-50" },
-  ];
+  ]);
+
+  useEffect(() => {
+    let isMounted = true;
+    const load = async () => {
+      try {
+        const data = await apiFetch("/dashboard/admin", token);
+        if (isMounted) {
+          const summary = data?.summary || data || {};
+          setStats([
+            { label: "Total Events", value: summary.total_events ?? MOCK_EVENTS.length, icon: <Calendar size={20} />, color: "text-blue-600 bg-blue-50" },
+            { label: "Total Promos", value: summary.total_promos ?? MOCK_PROMOS.length, icon: <Video size={20} />, color: "text-purple-600 bg-purple-50" },
+            { label: "Registered Users", value: summary.total_users ?? MOCK_USERS.length, icon: <Users size={20} />, color: "text-green-600 bg-green-50" },
+            { label: "Announcements", value: summary.total_announcements ?? MOCK_ANNOUNCEMENTS.length, icon: <Mic size={20} />, color: "text-amber-600 bg-amber-50" },
+            { label: "Event Registrations", value: summary.total_registrations ?? 47, icon: <FileText size={20} />, color: "text-indigo-600 bg-indigo-50" },
+            { label: "Unread Notifications", value: summary.unread_notifications ?? MOCK_NOTIFICATIONS.filter(n => !n.read).length, icon: <Bell size={20} />, color: "text-rose-600 bg-rose-50" },
+          ]);
+        }
+      } catch {}
+    };
+    load();
+    return () => { isMounted = false; };
+  }, [token]);
 
   const recentEvents = MOCK_EVENTS.slice(0, 4);
 
@@ -1645,8 +1788,21 @@ function DashboardPage() {
 // ─── Page: Admin Users ────────────────────────────────────────────────────────
 
 function AdminUsersPage({ showToast }: { showToast: (msg: string, type: "success" | "error" | "info") => void }) {
+  const { token } = useAuth();
   const { go } = useNav();
   const [users, setUsers] = useState(MOCK_USERS);
+
+  useEffect(() => {
+    let isMounted = true;
+    const load = async () => {
+      try {
+        const data = await apiFetch("/users", token);
+        if (isMounted) setUsers(normalizeCollection(data, MOCK_USERS));
+      } catch {}
+    };
+    load();
+    return () => { isMounted = false; };
+  }, [token]);
 
   const toggleActive = async (id: number, current: boolean) => {
     try {
@@ -1779,7 +1935,20 @@ function ProfilePage({ showToast }: { showToast: (msg: string, type: "success" |
 function MyRegistrationsPage({ showToast }: { showToast: (msg: string, type: "success" | "error" | "info") => void }) {
   const { token } = useAuth();
   const { go } = useNav();
-  const [registrations, setRegistrations] = useState(MOCK_EVENTS.slice(0, 2));
+  const [registrations, setRegistrations] = useState<any[]>(MOCK_EVENTS.slice(0, 2));
+
+  useEffect(() => {
+    let isMounted = true;
+    const load = async () => {
+      try {
+        const data = await apiFetch("/event-registrations/my-registrations", token);
+        const items = normalizeCollection(data, MOCK_EVENTS.slice(0, 2));
+        if (isMounted) setRegistrations(items);
+      } catch {}
+    };
+    load();
+    return () => { isMounted = false; };
+  }, [token]);
 
   const cancel = async (id: number) => {
     try { await apiFetch(`/event-registrations/${id}`, token, { method: "DELETE" }); } catch {}
@@ -1846,6 +2015,7 @@ export default function App() {
     const store = persist ? localStorage : sessionStorage;
     store.setItem("civicUser", JSON.stringify(user));
     store.setItem("civicToken", tok);
+    setNav({ page: user.role === "admin" ? "dashboard" : "events" });
   };
 
   const logout = () => {
@@ -1861,7 +2031,6 @@ export default function App() {
   // Nav state
   const [nav, setNav] = useState<NavState>({ page: authUser ? "events" : "login" });
   const go = (page: Page, id?: number) => {
-    // Role-based UI guards: admin-only routes should be blocked before they render.
     if (["profile", "my-registrations", "notifications", "dashboard", "admin-users"].includes(page) && !authUser) {
       setNav({ page: "login" });
       return;
